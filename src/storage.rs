@@ -1,6 +1,6 @@
 use std::fs;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{fs::File, os::unix::fs::FileExt, time::SystemTime};
 use thiserror::Error;
 
@@ -37,6 +37,10 @@ pub struct StorageInstance {
 
     // Only used for writes.
     next_offset: Mutex<u64>,
+
+    pub space: AtomicU64,
+
+    pub dead_space: AtomicU64,
 }
 
 pub struct ReadResponse {
@@ -67,15 +71,17 @@ impl StorageInstance {
             file_no,
             capacity: config.file_size,
             next_offset,
+            space: AtomicU64::new(0),
+            dead_space: AtomicU64::new(0),
         })
     }
 
-    pub fn append_len(bytes: &[u8]) -> u64 {
-        bytes.len() as u64 + Self::HEADER_SIZE
+    pub fn append_len(content_len: u64) -> u64 {
+        content_len + Self::HEADER_SIZE
     }
 
     fn would_exceed_capacity(&self, bytes: &[u8]) -> bool {
-        Self::append_len(bytes) + self.file.metadata().unwrap().len() > self.capacity
+        Self::append_len(bytes.len() as u64) + self.file.metadata().unwrap().len() > self.capacity
     }
 
     fn append(&self, bytes: &[u8]) -> Result<(u64, u64), StorageError> {
@@ -201,7 +207,7 @@ impl Storage {
     pub fn append(&self, bytes: &[u8]) -> Result<AppendResponse, StorageError> {
         // Check if max db size would be exceeded.
         let mut size = self.size.lock().unwrap();
-        if StorageInstance::append_len(bytes) + *size > self.config.max_db_size {
+        if StorageInstance::append_len(bytes.len() as u64) + *size > self.config.max_db_size {
             return Err(StorageCapacityExceeded(
                 self.config.max_db_size,
                 bytes.len() as u64,
@@ -238,7 +244,7 @@ impl Storage {
 
         // Write the bytes.
         let (offset, timestamp) = active_instance.append(bytes)?;
-        *size += StorageInstance::append_len(bytes);
+        *size += StorageInstance::append_len(bytes.len() as u64);
         Ok(AppendResponse {
             file_no: active_instance.file_no,
             offset,

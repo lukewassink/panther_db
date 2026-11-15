@@ -87,33 +87,65 @@ pub struct Location {
 pub struct Store {
     storage: Storage,
     keydir: DashMap<Vec<u8>, Location>,
-    total_bytes: AtomicU64,
-    dead_bytes: AtomicU64,
 }
 
 type KeyDir = DashMap<Vec<u8>, Location>;
 
 impl Store {
     fn insert_key(&self, key: Vec<u8>, location: Location) {
-        if self.keydir.contains_key(&key) {
-            let old_location = self.keydir.get(&key).unwrap();
-            self.dead_bytes
-                .fetch_add(old_location.size as u64, Ordering::Relaxed);
+        if let Some(old_location) = self.keydir.get(&key) {
+            self.storage
+                .files
+                .pin()
+                .get(&old_location.file_no)
+                .unwrap()
+                .dead_space
+                .fetch_add(
+                    StorageInstance::append_len(old_location.size as u64),
+                    Ordering::Relaxed,
+                );
         }
 
-        self.total_bytes
-            .fetch_add(location.size as u64, Ordering::Relaxed);
+        self.storage
+            .files
+            .pin()
+            .get(&location.file_no)
+            .unwrap()
+            .space
+            .fetch_add(
+                StorageInstance::append_len(location.size as u64),
+                Ordering::Relaxed,
+            );
         self.keydir.insert(key, location);
     }
 
-    fn delete_key(&self, key: Vec<u8>, size: u64) {
-        if let Some(old_location) = self.keydir.remove(&key) {
-            self.dead_bytes
-                .fetch_add(old_location.1.size as u64, Ordering::Relaxed);
-        } else {
-            self.dead_bytes.fetch_add(size, Ordering::Relaxed);
+    fn delete_key(&self, key: Vec<u8>, location: &Location) {
+        if let Some(old_location) = self.keydir.get(&key) {
+            self.keydir.remove(&key);
+            self.storage
+                .files
+                .pin()
+                .get(&old_location.file_no)
+                .unwrap()
+                .dead_space
+                .fetch_add(
+                    StorageInstance::append_len(old_location.size as u64),
+                    Ordering::Relaxed,
+                );
         }
-        self.total_bytes.fetch_add(size, Ordering::Relaxed);
+
+        let guard = self.storage.files.guard();
+        let instance = self.storage.files.get(&location.file_no, &guard).unwrap();
+
+        instance.dead_space.fetch_add(
+            StorageInstance::append_len(location.size as u64),
+            Ordering::Relaxed,
+        );
+
+        instance.space.fetch_add(
+            StorageInstance::append_len(location.size as u64),
+            Ordering::Relaxed,
+        );
     }
 
     fn build_keydir(&self) -> Result<(), StoreError> {
@@ -127,7 +159,7 @@ impl Store {
 
             while offset < file_size {
                 let response = instance.read_at(offset)?;
-                let entry_len = StorageInstance::append_len(&response.bytes);
+                let entry_len = StorageInstance::append_len(response.bytes.len() as u64);
 
                 let entry = rkyv::access::<ArchivedStorageFormat, rancor::Error>(&response.bytes)?;
 
@@ -143,7 +175,14 @@ impl Store {
                         );
                     }
                     ArchivedStorageFormat::Delete { key } => {
-                        self.delete_key(key.to_vec(), entry_len);
+                        self.delete_key(
+                            key.to_vec(),
+                            &Location {
+                                file_no: *file_no,
+                                offset,
+                                size: entry_len as u32,
+                            },
+                        );
                     }
                 }
 
@@ -157,8 +196,6 @@ impl Store {
         let store = Self {
             storage,
             keydir: KeyDir::new(),
-            total_bytes: AtomicU64::new(0),
-            dead_bytes: AtomicU64::new(0),
         };
         store.build_keydir()?;
         Ok(store)
@@ -212,9 +249,20 @@ impl Store {
             key: request.key.clone(),
         })?;
 
-        let AppendResponse { timestamp, .. } = self.storage.append(&bytes)?;
+        let AppendResponse {
+            timestamp,
+            file_no,
+            offset,
+        } = self.storage.append(&bytes)?;
 
-        self.delete_key(request.key, StorageInstance::append_len(&bytes));
+        self.delete_key(
+            request.key,
+            &Location {
+                offset,
+                file_no,
+                size: bytes.len() as u32,
+            },
+        );
 
         Ok(DeleteResponse { timestamp })
     }
