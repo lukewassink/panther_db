@@ -22,10 +22,16 @@ pub struct Config {
     /// The maximum size for a key.
     /// Writes with keys that would exceed this size will return an error.
     pub max_key_size: u64,
-    ///
+
     /// The maximum size for the a value.
     /// Writes with values that would exceed this size will return an error.
     pub max_value_size: u64,
+
+    /// The minimum amount of dead space in a file before it is eligible for compaction.
+    pub min_compaction_dead_space: u64,
+
+    /// The ratio of dead space to total space in a file before it is eligible for compaction.
+    pub compaction_dead_space_ratio: f64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

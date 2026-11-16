@@ -1,6 +1,6 @@
 use std::fs;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::{fs::File, os::unix::fs::FileExt, time::SystemTime};
 use thiserror::Error;
 
@@ -33,7 +33,7 @@ pub struct StorageInstance {
 
     file_no: u32,
 
-    capacity: u64,
+    config: Arc<Config>,
 
     // Only used for writes.
     next_offset: Mutex<u64>,
@@ -64,12 +64,12 @@ impl StorageInstance {
             .as_nanos() as u64
     }
 
-    fn new(file: File, file_no: u32, config: &Config) -> Result<Self, StorageError> {
+    fn new(file: File, file_no: u32, config: Arc<Config>) -> Result<Self, StorageError> {
         let next_offset = Mutex::new(file.metadata()?.len());
         Ok(StorageInstance {
             file,
             file_no,
-            capacity: config.file_size,
+            config,
             next_offset,
             space: AtomicU64::new(0),
             dead_space: AtomicU64::new(0),
@@ -81,14 +81,15 @@ impl StorageInstance {
     }
 
     fn would_exceed_capacity(&self, bytes: &[u8]) -> bool {
-        Self::append_len(bytes.len() as u64) + self.file.metadata().unwrap().len() > self.capacity
+        Self::append_len(bytes.len() as u64) + self.file.metadata().unwrap().len()
+            > self.config.file_size
     }
 
     fn append(&self, bytes: &[u8]) -> Result<(u64, u64), StorageError> {
         if self.would_exceed_capacity(bytes) {
             return Err(FileCapacityExceeded(
                 self.file_no,
-                self.capacity,
+                self.config.file_size,
                 bytes.len(),
             ));
         }
@@ -164,17 +165,24 @@ impl StorageInstance {
     pub fn len(&self) -> Result<u64, StorageError> {
         Ok(self.file.metadata()?.len())
     }
+
+    fn should_compact(&self) -> bool {
+        let space = self.space.load(Ordering::Relaxed);
+        let dead_space = self.dead_space.load(Ordering::Relaxed);
+        dead_space > self.config.min_compaction_dead_space
+            && dead_space as f64 > self.config.compaction_dead_space_ratio * space as f64
+    }
 }
 
 pub struct Storage {
     pub files: papaya::HashMap<u32, StorageInstance>,
-    config: Config,
+    config: Arc<Config>,
     size: Mutex<u64>,
     active_file_no: AtomicU32,
 }
 
 impl Storage {
-    pub fn initialize(config: Config) -> Result<Self, StorageError> {
+    pub fn initialize(config: Arc<Config>) -> Result<Self, StorageError> {
         let path = &config.database_path;
         if !fs::exists(path)? {
             fs::create_dir_all(path)?;
@@ -192,7 +200,7 @@ impl Storage {
         let size = files.values().map(|f| f.metadata().unwrap().len()).sum();
         let files: papaya::HashMap<u32, StorageInstance> = files
             .into_iter()
-            .map(|(id, file)| (id, StorageInstance::new(file, id, &config).unwrap()))
+            .map(|(id, file)| (id, StorageInstance::new(file, id, config.clone()).unwrap()))
             .collect();
         let active_file_no = AtomicU32::new(*files.pin().keys().max().unwrap());
 
@@ -232,7 +240,7 @@ impl Storage {
 
             self.files.pin().insert(
                 file_no,
-                StorageInstance::new(new_active_file, file_no, &self.config)?,
+                StorageInstance::new(new_active_file, file_no, self.config.clone())?,
             );
         }
 
@@ -316,8 +324,8 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn config(database_path: &Path, file_size: u64, max_db_size: u64) -> Config {
-        Config {
+    pub(crate) fn config(database_path: &Path, file_size: u64, max_db_size: u64) -> Arc<Config> {
+        Arc::new(Config {
             database_path: format!("{}/", database_path.display()),
             command_mode: crate::config::CommandMode::Repl,
             socket_address: "127.0.0.1:0".parse().unwrap(),
@@ -325,7 +333,9 @@ pub(crate) mod tests {
             max_db_size,
             max_key_size: 1024,
             max_value_size: 1024,
-        }
+            compaction_dead_space_ratio: 0.6,
+            min_compaction_dead_space: 2 * ONE_MB,
+        })
     }
 
     #[test]
@@ -341,9 +351,11 @@ pub(crate) mod tests {
             max_db_size: 2 * ONE_MB,
             max_key_size: 1024,
             max_value_size: 1024,
+            compaction_dead_space_ratio: 0.6,
+            min_compaction_dead_space: 2 * ONE_MB,
         };
 
-        let storage = Storage::initialize(config).unwrap();
+        let storage = Storage::initialize(Arc::new(config)).unwrap();
 
         assert_eq!(storage.files.pin().keys().count(), 1);
         assert_eq!(fs::read_dir(".").iter().count(), 1);

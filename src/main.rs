@@ -50,7 +50,7 @@ fn main() -> Result<(), Error> {
     let config = build_config()?;
 
     // Initialize database.
-    let storage = Storage::initialize(config.clone())?;
+    let storage = Storage::initialize(Arc::new(config.clone()))?;
     let store = Arc::new(Store::initialize(storage)?);
     let engine = Engine::new(store);
 
