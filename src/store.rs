@@ -115,7 +115,7 @@ impl Store {
                     }
                 }
 
-                offset += StorageInstance::append_len(&response.bytes);
+                offset += StorageInstance::append_len(response.bytes.len() as u64);
             }
         }
 
@@ -144,6 +144,17 @@ impl Store {
             offset,
             size: bytes.len() as u32,
         };
+
+        // Track space usage.
+        self.storage
+            .files
+            .get(file_index as usize)
+            .unwrap()
+            .space
+            .fetch_add(
+                StorageInstance::append_len(bytes.len() as u64),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         self.keydir.insert(request.key, location);
 
         Ok(PutResponse { timestamp })

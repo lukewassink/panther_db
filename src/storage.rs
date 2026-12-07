@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs::File, os::unix::fs::FileExt, time::SystemTime};
 use thiserror::Error;
 
@@ -36,7 +37,12 @@ pub struct StorageInstance {
     capacity: u64,
 
     // Only used for writes.
+    // Lock ensures only a single write can occur at a time.
     next_offset: Mutex<u64>,
+
+    pub space: AtomicU64,
+
+    pub dead_space: AtomicU64
 }
 
 pub struct ReadResponse {
@@ -67,15 +73,17 @@ impl StorageInstance {
             filename,
             capacity: config.file_size,
             next_offset,
+            space: AtomicU64::new(0),
+            dead_space: AtomicU64::new(0),
         })
     }
 
-    pub fn append_len(bytes: &[u8]) -> u64 {
-        bytes.len() as u64 + Self::HEADER_SIZE
+    pub fn append_len(payload_len: u64) -> u64 {
+        payload_len + Self::HEADER_SIZE
     }
 
     fn would_exceed_capacity(&self, bytes: &[u8]) -> bool {
-        Self::append_len(bytes) + self.file.metadata().unwrap().len() > self.capacity
+        Self::append_len(bytes.len() as u64) + self.file.metadata().unwrap().len() > self.capacity
     }
 
     fn append(&self, bytes: &[u8]) -> Result<(u64, u64), StorageError> {
@@ -265,7 +273,7 @@ impl Storage {
     pub fn append(&self, bytes: &[u8]) -> Result<AppendResponse, StorageError> {
         // Chec if max db size would be exceeded.
         let mut size = self.size.lock().unwrap();
-        if StorageInstance::append_len(bytes) + *size > self.max_bytes {
+        if StorageInstance::append_len(bytes.len() as u64) + *size > self.max_bytes {
             return Err(StorageCapacityExceeded(self.max_bytes, bytes.len() as u64));
         }
 
@@ -287,7 +295,7 @@ impl Storage {
 
         // Write the bytes.
         let (offset, timestamp) = self.head_file().unwrap().append(bytes)?;
-        *size += StorageInstance::append_len(bytes);
+        *size += StorageInstance::append_len(bytes.len() as u64);
         Ok(AppendResponse {
             file_index: self.files.count() as u32 - 1,
             offset,
