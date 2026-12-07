@@ -1,7 +1,7 @@
 # PantherDB
 
 PantherDB is a [Bitcask](https://riak.com/assets/bitcask-intro.pdf)-style key-value store written in Rust.
-I supports concurrent reads and writes, and features a TCP interface and custom load tester to track throughput and latency.
+It supports concurrent reads and writes, and features a TCP interface and custom load tester to track throughput and latency.
 
 Briefly, key-value entries are stored sequentially in a multi-file, append-only log.
 Delete operations append a new tombstone entry rather than removing the original.
@@ -14,7 +14,7 @@ flowchart TD
   subgraph Client
     S[Socket]
   end
-  subgraph PantherDb
+  subgraph PantherDB
     TCP[Multithreaded TCP Handler]
     Eng[Execution Thread pool]
     Req["Request layer
@@ -39,45 +39,45 @@ The database operations are:
 - `Contains(key)`
 
 They are exposed via a custom TCP API.
-Panther uses [rkyv](https://rkyv.org/) to encode handle requests structs for zero-copy de-serialization.
+PantherDB uses [rkyv](https://rkyv.org/) to encode request structs for zero-copy de-serialization.
 The current implementation uses one thread per connection, but I plan to migrate to async connection handling via Tokio.
 
 ### Operation execution
 
 Database operations are handled by a thread-pool.
 The concurrency model supports multiple concurrent reads along with one write.
-To avoid blocking reads on a backlog of writes, Panther routes `Put` and `Delete` requests to a dedicated write thread.
+To avoid blocking reads on a backlog of writes, PantherDB routes `Put` and `Delete` requests to a dedicated write thread.
 All database operations construct a oneshot channel and return the receiver to the caller.
 The result of the operation is sent via the oneshot channel once the operation has completed.
 
 ### Keydir
 
-Panther DB uses an in-memory index to track offsets for entries in the log.
-The Request layer maintains the keydir, keeping it in sync with disc storage, and makes read and write requests to the storage layer.
+PantherDB uses an in-memory index to track offsets for entries in the log.
+The Request layer maintains the keydir, keeping it in sync with disk storage, and makes read and write requests to the storage layer.
 The keydir is stored in a [dashmap]() to support concurrent read and write access.
 
 ### Storage
 
-The Storage layer handles direct interaction with the disc.
+The Storage layer handles direct interaction with the disk.
 It uses positional reads and writes for concurrent operations.
 Multiple files are supported, and file handles are stored in a [papaya](https://docs.rs/papaya/latest/papaya/index.html) map to allow online modifications to the file list.
 
 Entries include a crc32 checksum, which is used to verify integrity when reading.
 If a checksum error is encountered at startup while building the keydir, the corresponding file is truncated to the last valid entry.
 
-Panther DB also allows online compaction based on tracking per-file total space usage and dead-space.
+PantherDB also allows online compaction based on tracking per-file total space usage and dead-space.
 Compaction occurs based on configurable thresholds.
 To ensure data files are processed in the correct order at startup, even after compaction, each file contains a header with a file number.
 
 ### Tradeoffs
 
 The key trade-off that Bitcask-style databases make is prioritizing speed over storage capacity.
-Because the keydir is stored entirely in memory, reads require only a single positional read and writes require only a single disc interaction to append the new entry to the log.
+Because the keydir is stored entirely in memory, reads require only a single positional read and writes require only a single disk interaction to append the new entry to the log.
 This is very fast, however, it means database size is limited by the number of keys that can be held in memory at one time.
 
 ## Use
 
-Panther DB requires a TOML config.
+PantherDB requires a TOML config.
 See `run/config/db_config.toml` for an example.
 You can start an instance of the database using:
 
@@ -87,7 +87,7 @@ cargo run path/to/config
 
 For a full list of CLI options, use the `--help` flag.
 
-Panther DB also provides a command-line REPL to allow easy manual interaction with a database.
+PantherDB also provides a command-line REPL to allow easy manual interaction with a database.
 To start a database instance in CLI mode rather than TCP mode, use:
 
 ```bash
@@ -98,11 +98,11 @@ Once the REPL is started, you can use the `help` command to see a full list of a
 
 ### TCP
 
-To communicate with a Panther DB instance via TCP, use the interface defined in the protocol subcrate.
+To communicate with a PantherDB instance via TCP, use the interface defined in the protocol subcrate.
 
 ### Load testing
 
-I want development and optimization of Panther DB to be driven by actual performance numbers.
+I want development and optimization of PantherDB to be driven by actual performance numbers.
 To support rapid iteration, I created a simple closed load tester.
 The code is in the `load_tester` subcrate.
 
@@ -157,6 +157,10 @@ Total time: 10.00 ms
 Throughput: 28.01 ops/ms
 ```
 
+## Benchmarks
+
+TBD
+
 ## Roadmap
 
 
@@ -166,8 +170,8 @@ Throughput: 28.01 ops/ms
 | Closed load tester | Done|
 | Multi-threaded TCP handling | Done|
 | Checksums | Done |
-| Concurrant Keydir | Done |
-| Concurrant disc IO | Done |
+| Concurrent Keydir | Done |
+| Concurrent disk IO | Done |
 | Online compaction | In progress |
 | Async Tokio-based TCP layer | Not started |
 | Open loop load tester | Not started |
